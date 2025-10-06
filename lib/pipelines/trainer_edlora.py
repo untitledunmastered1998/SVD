@@ -85,22 +85,22 @@ class EDLoRATrainer(nn.Module):
         #         old_ckpts.append(up_param)
         #     self.old_ckpts=old_ckpts
         if self.orthogonal is not None and self.task_id > 1:
-            print(f"启用了各向异性正交约束，权重为: {self.orthogonal}")
+            print(f"Enabled anisotropic orthogonal constraint with weight: {self.orthogonal}")
             self.old_task_svd_components = []
             
-            # 遍历所有之前的任务
+            # Iterate through all previous tasks
             for id in range(self.task_id - 1):
                 old_ckpt_path = osp.join(output_dir, f'task_{id+1}', 'models', 'edlora_model-latest.pth')
                 if not osp.exists(old_ckpt_path):
-                    print(f"警告: 找不到先前任务 {id+1} 的检查点，跳过其正交约束。")
+                    print(f"Warning: Checkpoint for previous task {id+1} not found, skipping its orthogonal constraint.")
                     continue
                 
-                print(f"正在加载并预计算任务 {id+1} 的SVD...")
+                print(f"Loading and pre-computing SVD for task {id+1}...")
                 ckpt = torch.load(old_ckpt_path)['params']['unet']
                 
-                # 获取当前模型中的LoRA模块名称，以便匹配
-                # 注意：self.unet_lora是在set_finetune_cfg中定义的，所以这个逻辑块需要移动到set_finetune_cfg之后
-                # 为了简化，我们假设LoRA模块的结构和名称在任务间是不变的
+                # Get LoRA module names from the current model for matching
+                # Note: self.unet_lora is defined in set_finetune_cfg, so this logic block needs to be moved after set_finetune_cfg
+                # For simplicity, we assume the structure and names of LoRA modules are consistent across tasks
                 
                 current_lora_layer_names = {lora_module.name for lora_module in self.unet_lora}
                 
@@ -110,12 +110,12 @@ class EDLoRATrainer(nn.Module):
                     down_weight_name = f'{layer_base_name}.lora_down.weight'
                     
                     if up_weight_name in ckpt and down_weight_name in ckpt:
-                        # 从旧任务的checkpoint中加载权重
+                        # Load weights from the old task's checkpoint
                         old_lora_up = ckpt[up_weight_name].float()
                         old_lora_down = ckpt[down_weight_name].float()
                         
-                        # 重建旧任务的完整更新矩阵 ΔW_old
-                        # 注意：权重可能保存为Conv2d，需要reshape
+                        # Reconstruct the full update matrix ΔW_old for the old task
+                        # Note: Weights may be saved as Conv2d and need to be reshaped
                         if old_lora_up.dim() > 2:
                            old_lora_up = old_lora_up.squeeze()
                         if old_lora_down.dim() > 2:
@@ -124,14 +124,14 @@ class EDLoRATrainer(nn.Module):
                         with torch.no_grad():
                             delta_w_old = old_lora_up @ old_lora_down
                         
-                            # 执行SVD分解
+                            # Perform SVD decomposition
                             U, S, _ = torch.svd(delta_w_old)
                             
-                            # rank 是从配置中读取的LoRA秩
+                            # rank is the LoRA rank read from the config
                             rank = finetune_cfg['unet']['lora_cfg']['rank']
                             
-                            # 存储最重要的k=rank个方向(U_k)和其重要性(S_k)
-                            # 我们将它们保存在CPU上以节省GPU内存，并在forward传递时移至GPU
+                            # Store the top k=rank directions (U_k) and their importance (S_k)
+                            # We save them on CPU to conserve GPU memory and move them to GPU during forward pass
                             svd_for_task[layer_base_name] = {
                                 "U_k": U[:, :rank].cpu(),
                                 "S_k": S[:rank].cpu()
@@ -146,12 +146,12 @@ class EDLoRATrainer(nn.Module):
                     down_weight_name = f'{layer_base_name}.lora_down.weight'
                     
                     if up_weight_name in ckpt and down_weight_name in text_ckpt:
-                        # 从旧任务的checkpoint中加载权重
+                        # Load weights from the old task's checkpoint
                         text_old_lora_up = ckpt[up_weight_name].float()
                         text_old_lora_down = ckpt[down_weight_name].float()
                         
-                        # 重建旧任务的完整更新矩阵 ΔW_old
-                        # 注意：权重可能保存为Conv2d，需要reshape
+                        # Reconstruct the full update matrix ΔW_old for the old task
+                        # Note: Weights may be saved as Conv2d and need to be reshaped
                         if text_old_lora_up.dim() > 2:
                            text_old_lora_up = text_old_lora_up.squeeze()
                         if text_old_lora_down.dim() > 2:
@@ -160,14 +160,14 @@ class EDLoRATrainer(nn.Module):
                         with torch.no_grad():
                             text_delta_w_old = text_old_lora_up @ text_old_lora_down
                         
-                            # 执行SVD分解
+                            # Perform SVD decomposition
                             U, S, _ = torch.svd(text_delta_w_old)
                             
-                            # rank 是从配置中读取的LoRA秩
+                            # rank is the LoRA rank read from the config
                             text_rank = finetune_cfg['text_encoder']['lora_cfg']['rank']
                             
-                            # 存储最重要的k=rank个方向(U_k)和其重要性(S_k)
-                            # 我们将它们保存在CPU上以节省GPU内存，并在forward传递时移至GPU
+                            # Store the top k=rank directions (U_k) and their importance (S_k)
+                            # We save them on CPU to conserve GPU memory and move them to GPU during forward pass
                             text_svd_for_task[layer_base_name] = {
                                 "U_k": U[:, :text_rank].cpu(),
                                 "S_k": S[:text_rank].cpu()
@@ -384,38 +384,38 @@ class EDLoRATrainer(nn.Module):
         if self.orthogonal is not None and self.task_id > 1:
             total_weighted_ortho_loss = torch.tensor(0.0, device=loss.device)
 
-            # 遍历所有旧任务的SVD分解结果
+            # Iterate through SVD decomposition results of all old tasks
             for i, old_task_svds in enumerate(self.old_task_svd_components):
-                # 1. 获取任务间权重 w_i
+                # 1. Get inter-task weight w_i
                 w_i = self.inter_task_weights[i].to(loss.device)
 
                 task_ortho_loss = torch.tensor(0.0, device=loss.device)
                 num_layer_terms = 0
 
-                # 遍历当前模型的所有LoRA层
+                # Iterate through all LoRA layers of the current model
                 for lora_module in self.unet_lora:
                     layer_name = lora_module.name
                     if layer_name in old_task_svds:
-                        # 获取当前层的LoRA "up" 权重 (B_current)
-                        # 这是我们希望与旧任务方向正交的矩阵
+                        # Get the LoRA "up" weight (B_current) for the current layer
+                        # This is the matrix we want to be orthogonal to the old task directions
                         current_lora_up_weight = lora_module.lora_up.weight
                         
-                        # 获取预计算的旧任务SVD组件
+                        # Get the pre-computed SVD components for the old task
                         U_k = old_task_svds[layer_name]["U_k"].to(loss.device)
                         S_k = old_task_svds[layer_name]["S_k"].to(loss.device)
                         
-                        # 确保权重是2D矩阵
+                        # Ensure the weight is a 2D matrix
                         if current_lora_up_weight.dim() > 2:
                             current_lora_up_weight = current_lora_up_weight.squeeze()
 
-                        # 核心计算：L_ortho = || diag(S_k) * U_k^T * B_current ||_F^2
+                        # Core computation: L_ortho = || diag(S_k) * U_k^T * B_current ||_F^2
 
                         norm_B_current = current_lora_up_weight / (torch.norm(current_lora_up_weight, p=2, dim=0, keepdim=True) + EPSILON)
                         
-                        # 1. 计算投影: U_k^T * B_current
+                        # 1. Compute projection: U_k^T * B_current
                         cosine_similarity_matrix = torch.matmul(U_k.T, norm_B_current)
                         
-                        # 2. 根据重要性加权: diag(S_k) * projection
+                        # 2. Weight by importance: diag(S_k) * projection
                         # S_k_sq = S_k ** 2
                         weighted_cosine_similarity = S_k.unsqueeze(1) * (cosine_similarity_matrix ** 2)
                 
@@ -424,7 +424,7 @@ class EDLoRATrainer(nn.Module):
 
                 if num_layer_terms > 0:
                     avg_task_ortho_loss = task_ortho_loss / num_layer_terms
-                    # 3. 应用任务间权重
+                    # 3. Apply inter-task weight
                     total_weighted_ortho_loss += w_i * avg_task_ortho_loss
             
             if len(self.old_task_svd_components) > 0:
@@ -445,11 +445,11 @@ class EDLoRATrainer(nn.Module):
             #         if lora_down_name in old_ckpt:
             #             A_k = old_ckpt[lora_down_name].to(A_t.device, dtype=A_t.dtype)
             #             loss_orth_task_k += get_subspace_ortho_loss(A_t, A_k)
-            #     loss_orth_total += self.orthogonal * (loss_orth_task_k / len(self.unet_lora)) # 对层数取平均
+            #     loss_orth_total += self.orthogonal * (loss_orth_task_k / len(self.unet_lora)) # Average over layers
             #     num_ortho_pairs += 1
             
             # if num_ortho_pairs > 0:
-            #     final_ortho_loss = loss_orth_total / num_ortho_pairs # 对任务数取平均
+            #     final_ortho_loss = loss_orth_total / num_ortho_pairs # Average over number of tasks
             #     loss = loss + final_ortho_loss
 
         # return loss
