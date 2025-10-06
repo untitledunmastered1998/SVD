@@ -97,7 +97,7 @@ class RegionT2I_CrossAttnProcessor:
 
             region_h, region_w = end_h - start_h, end_w - start_w
             hidden_state_region = attn.batch_to_head_dim(hidden_state_region)
-            region_output = attn.to_out[0](hidden_state_region, task_id=task_id)  # 使用专用LoRA权重
+            region_output = attn.to_out[0](hidden_state_region, task_id=task_id)  # Use dedicated LoRA weights
             region_output = attn.to_out[1](region_output)
             region_output = attn.head_to_batch_dim(region_output)
             region_output = rearrange(region_output, 'b (h w) c -> b h w c', h=region_h, w=region_w)
@@ -208,7 +208,7 @@ class RegionT2I_SelfAttnProcessor:
                 for w in range(start_w, end_w):
                     region_indices.append(h * feat_width + w)
             
-            # 从原始hidden_states提取区域token
+            # Extract region tokens from the original hidden_states
             region_input = original_hidden_states[:, region_indices, :] 
 
             region_query = attn.to_q(region_input, task_id=task_id)
@@ -232,15 +232,15 @@ class RegionT2I_SelfAttnProcessor:
             
             hidden_state_region = torch.matmul(attention_probs, region_value)
 
-            # 应用专用LoRA输出权重
+            # Apply dedicated LoRA output weights
             region_h, region_w = end_h - start_h, end_w - start_w
             hidden_state_region = attn.batch_to_head_dim(hidden_state_region)
-            region_output = attn.to_out[0](hidden_state_region, task_id=task_id)  # 使用专用LoRA权重
+            region_output = attn.to_out[0](hidden_state_region, task_id=task_id)  # Use dedicated LoRA weights
             region_output = attn.to_out[1](region_output)  # dropout
             region_output = attn.head_to_batch_dim(region_output)
             region_output = rearrange(region_output, 'b (h w) c -> b h w c', h=region_h, w=region_w)
             
-            # 安全除法，避免除零
+            # Safe division to avoid division by zero
             region_mask_slice = region_mask[start_h:end_h, start_w:end_w].reshape(1, region_h, region_w, 1)
             region_mask_safe = torch.clamp(region_mask_slice, min=1e-8)
             normalized_output = region_output / region_mask_safe.to(region_output.device)
@@ -282,7 +282,7 @@ class RegionT2I_SelfAttnProcessor:
 
         out_bg = attn.batch_to_head_dim(out_bg)
 
-        # 应用输出层
+        # Apply output layer
         out_bg = attn.to_out[0](out_bg) 
         out_bg = attn.to_out[1](out_bg)  # dropout
 
@@ -440,8 +440,8 @@ class RegionallyT2IAdapterPipeline(StableDiffusionAdapterPipeline):
                 region_prompt, region_neg_prompt, pos = region
 
                 task_id = None
-                # 从我们传入的 mapping 结构中提取 task_id
-                # 结构是: [{'main_tasks': [], 'region_infos': [{'task_indices': [0]}, {'task_indices': [1]}]}]
+                # Extract task_id from the mapping structure we passed in
+                # Structure is: [{'main_tasks': [], 'region_infos': [{'task_indices': [0]}, {'task_indices': [1]}]}]
                 if region_task_mapping:
                     task_id = region_task_mapping[0]['region_infos'][idx]['task_indices']
 
