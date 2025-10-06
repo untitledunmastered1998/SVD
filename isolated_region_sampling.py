@@ -60,7 +60,7 @@ def merge_new_concepts_(embedding_list, concept_list, tokenizer, text_encoder):
 
 def set_active_lora_task_for_text_encoder(text_encoder: nn.Module, task_id: Optional[int]):
     """
-    遍历 Text Encoder 的所有模块，为其中的 MultiConceptLoRALinearLayer 设置活动的 task_id。
+    Traverse all modules of the Text Encoder and set the active task_id for MultiConceptLoRALinearLayer.
     """
     for module in text_encoder.modules():
         if isinstance(module, MultiConceptLoRALinearLayer):
@@ -99,11 +99,11 @@ class MultiLoRALinearLayer(nn.Module):
     def forward(self, hidden_states, task_id=None):
         original_output = self.original_forward(hidden_states)
 
-        # 如果有激活的 LoRA 任务，则计算 LoRA 的输出并相加
+        # If there is an active LoRA task, calculate the LoRA output and add it
         if task_id is not None and task_id < self.compose:
             return original_output + self.alpha*self.lora_up[task_id](self.lora_down[task_id](hidden_states))
         else:
-            # 如果没有激活的任务，直接返回原始输出
+            # If there is no active task, return the original output directly
             return original_output
 
 
@@ -113,43 +113,43 @@ class MultiConceptLoRALinearLayer(nn.Module):
         self.original_module = original_module
         self.alpha = alpha
         
-        # 使用 ModuleList 来妥善管理所有任务的 LoRA 权重
+        # Use ModuleList to properly manage LoRA weights for all tasks
         self.lora_down_weights = nn.ModuleList()
         self.lora_up_weights = nn.ModuleList()
 
-        # 遍历传入的所有任务的权重
+        # Iterate through the weights of all incoming tasks
         for task_weights in task_lora_weights:
-            # task_weights 应该是一个字典，例如 {'lora_down.weight': tensor, 'lora_up.weight': tensor}
+            # task_weights should be a dictionary, e.g., {'lora_down.weight': tensor, 'lora_up.weight': tensor}
             down_w = task_weights['lora_down.weight']
             up_w = task_weights['lora_up.weight']
 
             rank, in_features = down_w.shape
             out_features, _ = up_w.shape
             
-            # 创建与加载的权重形状一致的线性层
+            # Create linear layers that match the shape of the loaded weights
             lora_down = nn.Linear(in_features, rank, bias=False)
             lora_up = nn.Linear(rank, out_features, bias=False)
 
-            # 将加载的权重赋值给新建的层
+            # Assign the loaded weights to the newly created layers
             lora_down.weight.data = down_w
             lora_up.weight.data = up_w
             
-            # 将层添加到 ModuleList 中
+            # Add the layers to ModuleList
             self.lora_down_weights.append(lora_down.to(original_module.weight.device))
             self.lora_up_weights.append(lora_up.to(original_module.weight.device))
 
-        # 当前激活的任务索引，None 表示不使用任何 LoRA
+        # Current active task index, None means no LoRA is used
         self.active_task_idx: Optional[int] = None
 
     def set_active_task(self, task_id: Optional[int]):
-        """设置当前前向传播要使用的任务ID"""
+        """Set the task ID to use for the current forward pass"""
         self.active_task_idx = task_id
 
     def forward(self, hidden_states: torch.Tensor):
-        # 首先，计算原始模块的输出
+        # First, compute the output of the original module
         original_output = self.original_module(hidden_states)
 
-        # 如果有激活的 LoRA 任务，则计算 LoRA 的输出并相加
+        # If there is an active LoRA task, calculate the LoRA output and add it
         if self.active_task_idx is not None and self.active_task_idx < len(self.lora_down_weights):
             lora_down = self.lora_down_weights[self.active_task_idx]
             lora_up = self.lora_up_weights[self.active_task_idx]
@@ -157,28 +157,28 @@ class MultiConceptLoRALinearLayer(nn.Module):
             lora_output = lora_up(lora_down(hidden_states)) * self.alpha
             return original_output + lora_output
         else:
-            # 如果没有激活的任务，直接返回原始输出
+            # If there is no active task, return the original output directly
             return original_output
 
 
 def inject_multiconcept_lora_to_text_encoder(text_encoder, text_encoder_lora_list, alpha=0.8):
     """
-    将多个概念的LoRA权重注入到Text Encoder中。
+    Inject multi-concept LoRA weights into the Text Encoder.
 
     Args:
-        text_encoder: 原始的 CLIPTextModel。
-        text_encoder_lora_list: 包含所有任务LoRA权重的列表。
-                                格式: [{'layer.sub.lora_down.weight': tensor, ...}, {'layer.sub.lora_down.weight': tensor, ...}]
+        text_encoder: The original CLIPTextModel.
+        text_encoder_lora_list: List containing LoRA weights for all tasks.
+                                Format: [{'layer.sub.lora_down.weight': tensor, ...}, {'layer.sub.lora_down.weight': tensor, ...}]
     """
     
-    # 遍历所有需要被替换的层
+    # Iterate through all layers that need to be replaced
     for name, module in text_encoder.named_modules():
-        if module.__class__.__name__ == 'CLIPAttention': # 定位到 self-attention 块
+        if module.__class__.__name__ == 'CLIPAttention': # Locate the self-attention block
             for proj_name, proj_module in module.named_children():
                 if proj_module.__class__.__name__ == 'Linear' and proj_name in ['k_proj', 'v_proj', 'q_proj', 'out_proj']:
                     
-                    # 对于当前这个Linear层 (e.g., layers.8.self_attn.k_proj), 
-                    # 我们需要从所有任务中收集它对应的LoRA权重
+                    # For the current Linear layer (e.g., layers.8.self_attn.k_proj), 
+                    # we need to collect the corresponding LoRA weights from all tasks
                     target_name_prefix = f'{name}.{proj_name}'
                     
                     task_lora_weights = []
@@ -189,37 +189,37 @@ def inject_multiconcept_lora_to_text_encoder(text_encoder, text_encoder_lora_lis
                         }
                         task_lora_weights.append(weights_for_this_layer)
                     
-                    # 创建我们的多概念 LoRA 层
+                    # Create our multi-concept LoRA layer
                     new_lora_layer = MultiConceptLoRALinearLayer(proj_module, task_lora_weights, alpha=alpha)
                     
-                    # 替换原始的线性层
+                    # Replace the original linear layer
                     setattr(module, proj_name, new_lora_layer)
-    print("已成功将 MultiConceptLoRALinearLayer 注入到 Text Encoder。")
+    print("Successfully injected MultiConceptLoRALinearLayer into the Text Encoder.")
 
 
 def parse_new_concepts(concept_cfg):
     """
-    解析概念配置文件, 建立概念到task的映射
+    Parse the concept configuration file and establish concept-to-task mapping
     Returns:
-        embedding_1_list, embedding_2_list, unet_list, text_unet_list: 权重列表
-        concept_list: 概念配置列表
-        concept_to_task_mapping: 从替换词到task索引的映射字典
+        embedding_1_list, embedding_2_list, unet_list, text_unet_list: Weight lists
+        concept_list: Concept configuration list
+        concept_to_task_mapping: Mapping dictionary from replacement tokens to task indices
     """
     with open(concept_cfg, 'r') as f:
         concept_list = json.load(f)
 
     model_paths = [concept['lora_path'] for concept in concept_list]
     
-    # 创建概念到task的映射字典
+    # Create a concept-to-task mapping dictionary
     concept_to_task_mapping = {}
     
     for task_idx, concept in enumerate(concept_list):
-        # 从replace_mapping中提取所有的替换词
+        # Extract all replacement tokens from replace_mapping
         replace_mapping = concept.get('replace_mapping', '')
-        # 使用正则表达式提取所有<xxx>格式的标记
+        # Use regex to extract all tokens in <xxx> format
         tokens = re.findall(r'<([^>]+)>', replace_mapping)
         
-        # 为每个token建立到task_idx的映射
+        # Establish a mapping from each token to task_idx
         for token in tokens:
             concept_to_task_mapping[f'<{token}>'] = task_idx
     
@@ -254,26 +254,26 @@ def parse_new_concepts(concept_cfg):
 
 def extract_concepts_from_prompt(prompt_text, concept_mapping):
     """
-    从prompt中提取概念标记并返回对应的task索引
+    Extract concept tokens from the prompt and return the corresponding task index
     Args:
-        prompt_text: 包含概念标记的prompt字符串
-        concept_mapping: 概念到task索引的映射字典
+        prompt_text: Prompt string containing concept tokens
+        concept_mapping: Mapping dictionary from concept to task index
     Returns:
-        task_indices: 使用到的task索引集合
-        concepts_found: 找到的概念标记列表
+        task_indices: Set of task indices used
+        concepts_found: List of concept tokens found
     """
-    # 查找所有<xxx>格式的标记
+    # Find all tokens in <xxx> format
     tokens_in_prompt = re.findall(r'<[^>]+>', prompt_text)
     
-    # 遍历找到的标记
+    # Iterate through the found tokens
     for token in tokens_in_prompt:
-        # 检查标记是否存在于映射中
+        # Check if the token exists in the mapping
         if token in concept_mapping:
-            # 找到第一个有效的概念标记，立即返回其task_id
-            # 这是基于假设：该区域所有标记都属于同一任务
+            # Found the first valid concept token, immediately return its task_id
+            # This is based on the assumption: all tokens in this region belong to the same task
             return concept_mapping[token]
     
-    # 如果循环结束都没有找到任何概念标记，则返回None
+    # If no concept token is found after iterating through all, return None
     raise None
 
 def sample_image_with_concept_mapping(pipe,
@@ -290,15 +290,15 @@ def sample_image_with_concept_mapping(pipe,
     **extra_kargs
 ):
     """
-    增强的采样函数, 支持根据prompt中的概念动态选择权重
+    Enhanced sampling function that supports dynamic weight selection based on concepts in the prompt
     """
-    # 分析每个region使用的概念
+    # Analyze the concepts used in each region
     region_task_mapping = []
     
     for prompt_data in input_prompt:
         main_prompt, region_collection = prompt_data
         
-        # 分析每个region
+        # Analyze each region
         region_info = []
         for region_prompt, neg_prompt, pos in region_collection:
             task = extract_concepts_from_prompt(region_prompt, concept_to_task_mapping)
@@ -345,7 +345,7 @@ def sample_image_with_concept_mapping(pipe,
 
 def build_model_with_mapping(pretrained_model, device, args):
     """
-    构建模型并建立概念映射
+    Build the model and establish concept mapping
     """
     pipe = RegionallyT2IAdapterPipeline.from_pretrained(
                                     pretrained_model, 
@@ -354,7 +354,7 @@ def build_model_with_mapping(pretrained_model, device, args):
                                     torch_dtype=torch.float16,
                                     subfolder='scheduler')).to(device)
     
-    # 解析概念并获取映射
+    # Parse concepts and get the mapping
     embedding_1_list, embedding_2_list, unet_list, text_unet_list, concept_list, concept_to_task_mapping = parse_new_concepts(args.concept_cfg)
 
     _, new_concept_cfg = merge_new_concepts_(embedding_1_list, concept_list, pipe.tokenizer, pipe.text_encoder)
@@ -363,8 +363,8 @@ def build_model_with_mapping(pretrained_model, device, args):
     pipe.keypose_adapter = T2IAdapter.from_pretrained('TencentARC/t2iadapter_openpose_sd14v1', torch_dtype=torch.float16).to(device)
     pipe.sketch_adapter = T2IAdapter.from_pretrained('TencentARC/t2iadapter_sketch_sd14v1', torch_dtype=torch.float16).to(device)
 
-    # 创建MultiLoRA层，传入task映射信息
-    if any(text_unet_list): # 仅当至少有一个任务包含Text Encoder LoRA时才注入
+    # Create MultiLoRA layers, passing in task mapping information
+    if any(text_unet_list): # Only inject when at least one task contains Text Encoder LoRA
         inject_multiconcept_lora_to_text_encoder(pipe.text_encoder, text_unet_list, args.alpha)
 
     for name, module in pipe.unet.named_modules():
@@ -377,7 +377,7 @@ def build_model_with_mapping(pretrained_model, device, args):
 
 
 def prepare_text(prompt, region_prompts, height, width):
-    """保持原有的prepare_text函数不变"""
+    """Keep the original prepare_text function unchanged"""
     region_collection = []
 
     regions = region_prompts.split('|')
@@ -425,12 +425,12 @@ if __name__ == '__main__':
     args = parse_args()
 
     device = torch.device('cuda') if torch.cuda.is_available() else torch.device('cpu')
-    
-    # 构建模型并获取概念映射
+
+    # Build the model and get the concept mapping
     pipe, concept_to_task_mapping = build_model_with_mapping(args.pretrained_model, device, args)
 
     pipe.text_encoder.set_active_task = types.MethodType(set_active_lora_task_for_text_encoder, pipe.text_encoder)
-    print("成功将 'set_active_task' 方法附加到 text encoder。")
+    print("Successfully attached 'set_active_task' method to text encoder.")
 
     if args.sketch_condition is not None and os.path.exists(args.sketch_condition):
         sketch_condition = Image.open(args.sketch_condition).convert('L')
@@ -466,7 +466,7 @@ if __name__ == '__main__':
     input_prompt = [prepare_text(p, p_w, height, width) for p, p_w in zip(prompts, prompts_rewrite)]
     save_prompt = input_prompt[0][0]
 
-    # 使用新的采样函数，传入概念映射
+    # Use the new sampling function, passing in the concept mapping
     image = sample_image_with_concept_mapping(
         pipe,
         input_prompt=input_prompt,
@@ -481,7 +481,7 @@ if __name__ == '__main__':
 
     print(f'save to: {args.save_dir}')
 
-    # 保存图像和配置...
+    # Save image and configuration...
 
     configs = [
         f'pretrained_model: {args.pretrained_model}\n',

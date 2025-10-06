@@ -51,10 +51,10 @@ def train(args):
 
     inter_task_weights = []
     if args.orthogonal is not None and args.task_id > 1:
-        logger.info("正在为任务间各向异性约束准备特征质心...")
+        logger.info("Preparing feature centroids for inter-task anisotropic constraints...")
         device = accelerator.device
         
-        # 1. 计算当前任务的特征质心
+        # 1. Calculate the feature centroid of the current task
         current_dataset_dir = opt['datasets']['train']['data_dir']
         current_centroid = calculate_feature_centroid(current_dataset_dir, device=device)
         current_centroid_norm = F.normalize(current_centroid, p=2, dim=0)
@@ -63,20 +63,20 @@ def train(args):
             past_task_dir = osp.join(args.output_dir, f'task_{i}')
             centroid_path = osp.join(past_task_dir, 'models', f'centroid_task_{i}.pt')
             if osp.exists(centroid_path):
-                logger.info(f"加载任务 {i} 的质心: {centroid_path}")
+                logger.info(f"Loading centroid for task {i}: {centroid_path}")
                 past_centroid = torch.load(centroid_path, map_location=device)
                 past_centroid_norm = F.normalize(past_centroid, p=2, dim=0)
                 
-                # 计算余弦相似度作为任务间权重，并用ReLU确保非负
+                # Calculate cosine similarity as inter-task weight, using ReLU to ensure non-negative
                 w_i = F.relu(torch.dot(current_centroid_norm.to(device), past_centroid_norm))
                 inter_task_weights.append(w_i)
-                logger.info(f"当前任务({args.task_id})与过去任务({i})的相似度权重 w_{i} = {w_i.item():.4f}")
+                logger.info(f"Similarity weight between current task({args.task_id}) and past task({i}): w_{i} = {w_i.item():.4f}")
             else:
-                logger.warning(f"找不到任务 {i} 的质心文件: {centroid_path}。将为此任务使用权重0。")
+                logger.warning(f"Centroid file for task {i} not found: {centroid_path}. Will use weight 0 for this task.")
                 inter_task_weights.append(torch.tensor(0.0, device=device))
     else:
-        # 如果是第一个任务或未开启正交约束，则权重列表为空
-        current_centroid = None # 稍后计算
+        # If this is the first task or orthogonal constraint is not enabled, the weight list is empty
+        current_centroid = None # Will be calculated later
 
     # Load model
     opt['models']['orthogonal'] = args.orthogonal
@@ -198,13 +198,13 @@ def train(args):
     # Save the lora layers, final eval
     accelerator.wait_for_everyone()
     if accelerator.is_main_process:
-        logger.info("正在保存当前任务的特征质心以备将来使用...")
-        if current_centroid is None: # 如果是第一个任务，现在计算它
+        logger.info("Saving the feature centroid of the current task for future use...")
+        if current_centroid is None: # If this is the first task, calculate it now
             current_centroid = calculate_feature_centroid(opt['datasets']['train']['data_dir'], device="cpu")
         
         save_path = osp.join(opt['path']['models'], f'centroid_task_{args.task_id}.pt')
         torch.save(current_centroid.cpu(), save_path)
-        logger.info(f"特征质心已保存到: {save_path}")
+        logger.info(f"Feature centroid saved to: {save_path}")
     save_and_validation(accelerator, opt, EDLoRA_trainer, val_dataloader, 'latest', logger)
 
 
