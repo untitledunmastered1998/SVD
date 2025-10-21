@@ -16,8 +16,10 @@ from lib.models.edlora import (LoRALinearLayer, LagrangeTerm, revise_edlora_unet
                                      revise_edlora_unet_attention_forward)
 from lib.pipelines.pipeline_edlora import bind_concept_prompt
 from lib.utils.ptp_util import AttentionStore
+from typing import List, Tuple # 确保导入了 List 和 Tuple 以兼容旧版Python
 
 EPSILON = 1e-8
+
 
 class EDLoRATrainer(nn.Module):
     def __init__(
@@ -75,15 +77,7 @@ class EDLoRATrainer(nn.Module):
         self.use_mask_loss = use_mask_loss
         self.orthogonal=orthogonal
         self.inter_task_weights = inter_task_weights
-        # if orthogonal is not None:
-        #     print('using orthogonal loss')
-        #     old_ckpts=[]
-        #     for id in range(task_id-1):
-        #         old_ckpt=osp.join(output_dir, f'task_{id+1}', 'models', 'edlora_model-latest.pth')
-        #         ckpt=torch.load(old_ckpt)['params']['unet']
-        #         up_param={key:value for key, value in ckpt.items() if 'lora' in key}
-        #         old_ckpts.append(up_param)
-        #     self.old_ckpts=old_ckpts
+
         if self.orthogonal is not None and self.task_id > 1:
             print(f"启用了各向异性正交约束，权重为: {self.orthogonal}")
             self.old_task_svd_components = []
@@ -136,44 +130,8 @@ class EDLoRATrainer(nn.Module):
                                 "U_k": U[:, :rank].cpu(),
                                 "S_k": S[:rank].cpu()
                             }
-                
-                text_ckpt = torch.load(old_ckpt_path)['params']['text_encoder']
-                current_lora_layer_names = {lora_module.name for lora_module in self.text_encoder_lora}
-                
-                text_svd_for_task = {}
-                for layer_base_name in current_lora_layer_names:
-                    up_weight_name = f'{layer_base_name}.lora_up.weight'
-                    down_weight_name = f'{layer_base_name}.lora_down.weight'
-                    
-                    if up_weight_name in ckpt and down_weight_name in text_ckpt:
-                        # 从旧任务的checkpoint中加载权重
-                        text_old_lora_up = ckpt[up_weight_name].float()
-                        text_old_lora_down = ckpt[down_weight_name].float()
-                        
-                        # 重建旧任务的完整更新矩阵 ΔW_old
-                        # 注意：权重可能保存为Conv2d，需要reshape
-                        if text_old_lora_up.dim() > 2:
-                           text_old_lora_up = text_old_lora_up.squeeze()
-                        if text_old_lora_down.dim() > 2:
-                           text_old_lora_down = text_old_lora_down.squeeze()
-
-                        with torch.no_grad():
-                            text_delta_w_old = text_old_lora_up @ text_old_lora_down
-                        
-                            # 执行SVD分解
-                            U, S, _ = torch.svd(text_delta_w_old)
                             
-                            # rank 是从配置中读取的LoRA秩
-                            text_rank = finetune_cfg['text_encoder']['lora_cfg']['rank']
-                            
-                            # 存储最重要的k=rank个方向(U_k)和其重要性(S_k)
-                            # 我们将它们保存在CPU上以节省GPU内存，并在forward传递时移至GPU
-                            text_svd_for_task[layer_base_name] = {
-                                "U_k": U[:, :text_rank].cpu(),
-                                "S_k": S[:text_rank].cpu()
-                            }
-
-                self.old_task_svd_components.append(text_svd_for_task)
+                self.old_task_svd_components.append(svd_for_task)
 
 
     def set_finetune_cfg(self, finetune_cfg):
@@ -244,16 +202,6 @@ class EDLoRATrainer(nn.Module):
                             self.unet_lora.append(lora_module)
                             self.unet_lora_name.append(name + '.' + child_name + '.lora_up.weight')
                             params_list.extend(list(lora_module.parameters()))
-
-            # for name, module in self.unet.named_modules():
-            #     if name.find('attn2')!=-1:
-            #         if module.__class__.__name__ == where:
-            #             for child_name, child_module in module.named_modules():
-            #                 if child_module.__class__.__name__ == 'Linear' or (child_module.__class__.__name__ == 'Conv2d' and child_module.kernel_size == (1, 1)):
-            #                     lora_module = LoRALinearLayer(name + '.' + child_name, child_module, **unet_cfg['lora_cfg'])
-            #                     self.unet_lora.append(lora_module)
-            #                     self.unet_lora_name.append(name + '.' + child_name + '.lora_up.weight')
-            #                     params_list.extend(list(lora_module.parameters()))
                     
             params_group_list.append({'params': params_list, 'lr': unet_cfg['lr']})
             logger.info(f"optimizing unet ({len(self.unet_lora)} LoRAs), using lr: {unet_cfg['lr']}")
@@ -432,27 +380,6 @@ class EDLoRATrainer(nn.Module):
                 loss = loss + self.orthogonal * final_ortho_loss
 
         return loss
-
-            # loss_orth_total = 0
-            # num_ortho_pairs = 0
-
-            # for k, old_ckpt in enumerate(self.old_ckpts):
-            #     loss_orth_task_k = 0
-            #     for i in range(len(self.unet_lora)):
-            #         A_t = self.unet_lora[i].lora_down.weight
-            #         lora_up_name = self.unet_lora_name[i]
-            #         lora_down_name = lora_up_name.replace('lora_up.weight', 'lora_down.weight')
-            #         if lora_down_name in old_ckpt:
-            #             A_k = old_ckpt[lora_down_name].to(A_t.device, dtype=A_t.dtype)
-            #             loss_orth_task_k += get_subspace_ortho_loss(A_t, A_k)
-            #     loss_orth_total += self.orthogonal * (loss_orth_task_k / len(self.unet_lora)) # 对层数取平均
-            #     num_ortho_pairs += 1
-            
-            # if num_ortho_pairs > 0:
-            #     final_ortho_loss = loss_orth_total / num_ortho_pairs # 对任务数取平均
-            #     loss = loss + final_ortho_loss
-
-        # return loss
 
     def cal_attn_reg(self, attention_maps, masks, text_input_ids):
         '''
